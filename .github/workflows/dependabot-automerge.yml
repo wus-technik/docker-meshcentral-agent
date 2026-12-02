@@ -1,0 +1,45 @@
+name: Merge Dependabot updates
+
+on:
+  workflow_run:
+    workflows: [Build and Push Docker Image]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      # Use only GitHub API metadata. This job has a write token and must
+      # never check out the PR or use artifacts or caches from its build.
+      - name: Squash merge the tested Dependabot commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          pr="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f base=main -f head="${GITHUB_REPOSITORY_OWNER}:${HEAD_BRANCH}" \
+            | jq -r --arg sha "$HEAD_SHA" \
+              '.[] | select(.user.login == "dependabot[bot]" and .head.sha == $sha and .draft == false) | .number')"
+          if [ -z "$pr" ]; then
+            echo "No open Dependabot PR for the tested commit."
+            exit 0
+          fi
+
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$pr/merge" \
+            -f sha="$HEAD_SHA" -f merge_method=squash | jq -e '.merged'
+
+          # GitHub suppresses push-triggered workflows for GITHUB_TOKEN merges.
+          gh workflow run docker-build.yml --repo "$GITHUB_REPOSITORY" --ref main
