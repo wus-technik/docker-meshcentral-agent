@@ -9,10 +9,16 @@ Each entry names the image tags it published. `:stable` and `:latest` move; the 
 tags are what to pin and roll back to. They are only rebuilt when their workflow runs again — the
 weekly rebuild refreshes `main`'s `sha-` tag — so pin by digest for a build that can never change.
 
-## Unreleased
+## 20261218
+
+Published `:20261218`, `:stable`, `:20261218-slim`, `:stable-slim`.
+
+Both images were rebuilt with current Debian 13 packages. Release builds now refresh apt packages
+even if the weekly build has already run.
 
 ### Changed
 
+- Dependabot pull requests are squash-merged after the required Docker checks pass.
 - `.dockerignore` is now an allowlist — `*`, then the two files the Dockerfile actually COPYs —
   instead of a list of things to leave out that had to be extended by hand and had already fallen
   behind: `docker-compose.slim.sample.yml`, `.gitattributes` and `.dockerignore` itself were being

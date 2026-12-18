@@ -168,11 +168,11 @@ Node 20 major; the runner warns and will eventually refuse. Actions are pinned b
 with the version in a trailing comment, because `publish`'s token can replace published images;
 `.github/dependabot.yml` updates the pins weekly. Keep both the SHA and the comment when editing.
 
-Package freshness comes from rebuilding, not from Dependabot. `plan` emits
-the ISO week as `apt_refresh`, passed to both build steps as the `APT_REFRESH` build argument; a new
-week invalidates the cached apt layers, and the slim stage runs `apt-get upgrade` so base-image
-packages are refreshed too. Without that argument the GHA cache would replay old apt layers forever.
-The weekly schedule exists to make that happen even when nobody pushes.
+Package freshness comes from rebuilding. `plan` emits `apt_refresh` as the ISO week for regular
+builds and a unique run-and-attempt key for releases. Both the build and publish jobs use the same
+value as the `APT_REFRESH` build argument. A new key invalidates the cached apt layers, and the
+slim stage runs `apt-get upgrade` to refresh base-image packages. The weekly schedule refreshes
+`:latest` even when nobody pushes, and release builds refresh packages even within the same week.
 
 Base image: `trixie` is Debian 13, current stable. Check
 [docker-library/official-images](https://github.com/docker-library/official-images/blob/master/library/debian)
