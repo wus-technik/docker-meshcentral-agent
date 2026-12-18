@@ -103,10 +103,12 @@ jobs:
             names="${sha_tag}"
           fi
 
-          # Changes once a week, which invalidates the cached apt layers so
-          # every build in a new week (the scheduled one at the latest) ships
-          # Debian's current security fixes instead of the cache's.
+          # Weekly builds share an apt cache. Releases refresh packages
+          # even when another build has already populated this week's cache.
           apt_refresh="$(date -u +%G-W%V)"
+          if [ "$channel" = release ]; then
+            apt_refresh="release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          fi
 
           {
             echo "channel=${channel}"

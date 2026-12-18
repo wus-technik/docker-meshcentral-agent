@@ -27,9 +27,9 @@ LABEL org.opencontainers.image.title="MeshCentral Agent for Docker" \
       org.opencontainers.image.documentation="https://github.com/wus-technik/docker-meshcentral-agent/blob/main/README.md" \
       org.opencontainers.image.licenses="MIT"
 
-# CI passes the ISO week here. A new value invalidates the cached apt layers in
-# both stages, so a rebuild picks up Debian's security fixes rather than
-# replaying last month's cache. Any value works for a local build.
+# CI passes the ISO week for regular builds and a unique key for releases.
+# A new value invalidates the cached apt layers in both stages. Any value
+# works for a local build.
 ARG APT_REFRESH=local
 
 # MeshCentral's installer downloads with `wget ... || curl ...`, so both are
