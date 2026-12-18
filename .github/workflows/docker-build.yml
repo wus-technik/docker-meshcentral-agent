@@ -7,25 +7,24 @@ on:
     tags:
       - '**'
   pull_request:
-  workflow_dispatch:  # Allows manual triggering
-  # Nothing in the image changes between pushes except Debian's security
-  # fixes, and those only arrive by rebuilding. The weekly run rebuilds main
-  # and moves :latest; :stable still moves only on a release tag.
+  workflow_dispatch:
+    inputs:
+      check_stable:
+        description: Compare both images with stable without publishing a stable release
+        type: boolean
+        default: false
+  # The weekly build also releases stable when its Debian packages change.
   schedule:
     - cron: '17 4 * * 1'
 
-# Nothing by default; each job asks for what it needs. Only `publish` can
-# write to the registry, so linting, building and smoke-testing — and every
-# pull request — run with a read-only token.
+# Linting, building, smoke-testing and comparing packages use read-only tokens.
 permissions: {}
 
-# Without this, two quick pushes to one branch can finish in reverse order and
-# leave :latest on the older build. Per ref rather than one global group: a
-# global group keeps only one pending run and would let a branch push cancel a
-# queued release tag.
+# Main and release tags share a queue so the weekly job and manual releases
+# cannot update stable at the same time. Other branches and PRs queue per ref.
 concurrency:
-  group: publish-${{ github.ref }}
-  cancel-in-progress: false
+  group: publish-${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && 'refs/heads/main' || github.ref }}
+  queue: max
 
 jobs:
   # Decides once, for both targets, whether and where this run publishes.
@@ -168,9 +167,7 @@ jobs:
         if: matrix.target == 'tools'
         run: docker run --rm --entrypoint /tools-smoke.sh meshcentral-agent:verify
 
-  # The only job that can write to GHCR. It runs in an environment named after
-  # the channel, so the repository settings can gate each one: `release` limited
-  # to date tags (and, if wanted, a required reviewer), `latest` to main.
+  # Environments allow repository settings to gate publishing per channel.
   publish:
     name: Publish (${{ matrix.target }})
     needs: [plan, build]
@@ -180,6 +177,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      tools_digest: ${{ steps.digest.outputs.tools }}
+      slim_digest: ${{ steps.digest.outputs.slim }}
 
     strategy:
       fail-fast: false
@@ -226,6 +226,7 @@ jobs:
       # Same inputs as `build`, so every layer comes from its cache. Read-only
       # on the cache: a publish never writes what a later build would reuse.
       - name: Push
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -235,3 +236,126 @@ jobs:
           push: true
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=${{ matrix.target }}
+
+      - name: Record published digest
+        id: digest
+        env:
+          TARGET: ${{ matrix.target }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$TARGET=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  compare-stable:
+    name: Compare Debian packages with stable
+    needs: [plan, publish]
+    if: needs.plan.outputs.channel == 'latest' && (github.event_name == 'schedule' || inputs.check_stable)
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - name: Check published images and compare installed packages
+        id: compare
+        env:
+          TOOLS_DIGEST: ${{ needs.publish.outputs.tools_digest }}
+          SLIM_DIGEST: ${{ needs.publish.outputs.slim_digest }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$GITHUB_REPOSITORY"
+          [[ "$TOOLS_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$SLIM_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+          packages() {
+            docker run --rm --network none --pull always --entrypoint dpkg-query "$1" \
+              -W '-f=${db:Status-Abbrev}\t${binary:Package}\t${Version}\n' \
+              | awk -F '\t' 'substr($1, 2, 1) == "i" { print $2 "\t" $3 }' \
+              | LC_ALL=C sort
+          }
+
+          packages "$image:stable" > stable.packages
+          packages "$image:stable-slim" > stable-slim.packages
+          packages "$image@$TOOLS_DIGEST" > tools.packages
+          packages "$image@$SLIM_DIGEST" > slim.packages
+          for inventory in stable.packages stable-slim.packages tools.packages slim.packages; do
+            test -s "$inventory"
+          done
+
+          # Publish can rebuild if a cache entry is missing. Test the actual
+          # registry image before it becomes eligible for promotion.
+          docker run --rm --network none --entrypoint /tools-smoke.sh "$image@$TOOLS_DIGEST"
+
+          changed=false
+          if ! cmp -s stable.packages tools.packages || ! cmp -s stable-slim.packages slim.packages; then
+            changed=true
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "Debian package changes since stable: $changed" >> "$GITHUB_STEP_SUMMARY"
+
+  release-stable:
+    name: Release Debian package updates
+    needs: [publish, compare-stable]
+    if: github.event_name == 'schedule' && needs.compare-stable.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish dated images, release notes and stable tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLS_DIGEST: ${{ needs.publish.outputs.tools_digest }}
+          SLIM_DIGEST: ${{ needs.publish.outputs.slim_digest }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$GITHUB_REPOSITORY"
+          # A retried job must not promote images superseded by a newer build.
+          if [ "$(docker buildx imagetools inspect "$image:latest" --format '{{.Manifest.Digest}}')" != "$TOOLS_DIGEST" ] ||
+             [ "$(docker buildx imagetools inspect "$image:latest-slim" --format '{{.Manifest.Digest}}')" != "$SLIM_DIGEST" ]; then
+            echo "::error::The tested images are no longer the latest builds."
+            exit 1
+          fi
+
+          release_date="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at[:10] | gsub("-"; "")')"
+          tag="$release_date.$GITHUB_RUN_ID"
+
+          # Keep the tag on the original commit across retries.
+          tagged_commit="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")"
+          if [ -n "$tagged_commit" ] && [ "$tagged_commit" != "$GITHUB_SHA" ]; then
+            echo "::error::Release tag $tag points to a different commit."
+            exit 1
+          fi
+
+          printf 'Automated Debian package refresh. Both images passed CI before promotion.\n\n- Tools: `%s`\n- Slim: `%s`\n\n[CI run](%s/%s/actions/runs/%s)\n' \
+            "$TOOLS_DIGEST" "$SLIM_DIGEST" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > release.md
+
+          if [ -n "$tagged_commit" ]; then
+            # A partially published release can resume moving the stable
+            # tags, but its dated images must retain their original digests.
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq '.body' > existing-release.md
+            if ! grep -Fxq -- "- Tools: \`$TOOLS_DIGEST\`" existing-release.md || \
+               ! grep -Fxq -- "- Slim: \`$SLIM_DIGEST\`" existing-release.md; then
+              echo "::error::Release $tag already records different image digests."
+              exit 1
+            fi
+          else
+            docker buildx imagetools create --prefer-index=false --tag "$image:$tag" "$image@$TOOLS_DIGEST"
+            docker buildx imagetools create --prefer-index=false --tag "$image:$tag-slim" "$image@$SLIM_DIGEST"
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$tag" --notes-file release.md --latest
+          fi
+
+          docker buildx imagetools create --prefer-index=false --tag "$image:stable" "$image@$TOOLS_DIGEST"
+          docker buildx imagetools create --prefer-index=false --tag "$image:stable-slim" "$image@$SLIM_DIGEST"
