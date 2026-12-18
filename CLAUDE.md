@@ -19,8 +19,8 @@ application source code; the deliverable is:
   example deployments users copy; they and the README's snippets must stay in sync.
 - `.github/workflows/docker-build.yml` — shellcheck, then a build matrix over both targets,
   the tools smoke test, then push to GHCR.
-- `CHANGELOG.md` — one entry per dated release, naming the image tags it published. Add an entry
-  in the same commit that earns it, not at release time.
+- `CHANGELOG.md` — one entry per manual release, naming the image tags it published. Add the entry
+  with the changes it records. Automatic Debian releases record their digests on GitHub Releases.
 - `.gitattributes` — `* text=auto eol=lf`. Not cosmetic: with `core.autocrlf=true` a Windows clone
   checks the scripts out as CRLF, `docker build` bakes `#!/bin/sh\r` into the image, and the
   container dies with `exec /entrypoint.sh: no such file or directory`. Do not remove it.
@@ -217,8 +217,8 @@ sends people to delete volumes that are fine:
 table in agreement with it. Adding a package means touching the Dockerfile, `tools-smoke.sh` and
 that table together.
 
-`CHANGELOG.md` is the source of truth for releases — keep the README's Releases table pointing at
-it rather than restating it.
+`CHANGELOG.md` records manual releases. Automatic Debian releases have their own GitHub release
+notes. The README links to both.
 
 ## Operational note
 

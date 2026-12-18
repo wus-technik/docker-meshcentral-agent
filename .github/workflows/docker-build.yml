@@ -253,7 +253,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       changed: ${{ steps.compare.outputs.changed }}
+      stable_tools_digest: ${{ steps.compare.outputs.stable_tools_digest }}
+      stable_slim_digest: ${{ steps.compare.outputs.stable_slim_digest }}
     steps:
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Check published images and compare installed packages
         id: compare
         env:
@@ -272,8 +277,10 @@ jobs:
               | LC_ALL=C sort
           }
 
-          packages "$image:stable" > stable.packages
-          packages "$image:stable-slim" > stable-slim.packages
+          stable_tools_digest="$(docker buildx imagetools inspect "$image:stable" --format '{{.Manifest.Digest}}')"
+          stable_slim_digest="$(docker buildx imagetools inspect "$image:stable-slim" --format '{{.Manifest.Digest}}')"
+          packages "$image@$stable_tools_digest" > stable.packages
+          packages "$image@$stable_slim_digest" > stable-slim.packages
           packages "$image@$TOOLS_DIGEST" > tools.packages
           packages "$image@$SLIM_DIGEST" > slim.packages
           for inventory in stable.packages stable-slim.packages tools.packages slim.packages; do
@@ -288,7 +295,11 @@ jobs:
           if ! cmp -s stable.packages tools.packages || ! cmp -s stable-slim.packages slim.packages; then
             changed=true
           fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          {
+            echo "changed=$changed"
+            echo "stable_tools_digest=$stable_tools_digest"
+            echo "stable_slim_digest=$stable_slim_digest"
+          } >> "$GITHUB_OUTPUT"
           echo "Debian package changes since stable: $changed" >> "$GITHUB_STEP_SUMMARY"
 
   release-stable:
@@ -317,6 +328,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TOOLS_DIGEST: ${{ needs.publish.outputs.tools_digest }}
           SLIM_DIGEST: ${{ needs.publish.outputs.slim_digest }}
+          STABLE_TOOLS_DIGEST: ${{ needs.compare-stable.outputs.stable_tools_digest }}
+          STABLE_SLIM_DIGEST: ${{ needs.compare-stable.outputs.stable_slim_digest }}
         run: |
           set -euo pipefail
           image="ghcr.io/$GITHUB_REPOSITORY"
@@ -324,6 +337,13 @@ jobs:
           if [ "$(docker buildx imagetools inspect "$image:latest" --format '{{.Manifest.Digest}}')" != "$TOOLS_DIGEST" ] ||
              [ "$(docker buildx imagetools inspect "$image:latest-slim" --format '{{.Manifest.Digest}}')" != "$SLIM_DIGEST" ]; then
             echo "::error::The tested images are no longer the latest builds."
+            exit 1
+          fi
+          current_tools="$(docker buildx imagetools inspect "$image:stable" --format '{{.Manifest.Digest}}')"
+          current_slim="$(docker buildx imagetools inspect "$image:stable-slim" --format '{{.Manifest.Digest}}')"
+          if [[ ( "$current_tools" != "$STABLE_TOOLS_DIGEST" && "$current_tools" != "$TOOLS_DIGEST" ) ||
+                ( "$current_slim" != "$STABLE_SLIM_DIGEST" && "$current_slim" != "$SLIM_DIGEST" ) ]]; then
+            echo "::error::Stable was updated after the package comparison."
             exit 1
           fi
 
