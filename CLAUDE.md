@@ -19,8 +19,8 @@ application source code; the deliverable is:
   example deployments users copy; they and the README's snippets must stay in sync.
 - `.github/workflows/docker-build.yml` — shellcheck, then a build matrix over both targets,
   the tools smoke test, then push to GHCR.
-- `CHANGELOG.md` — one entry per dated release, naming the image tags it published. Add an entry
-  in the same commit that earns it, not at release time.
+- `CHANGELOG.md` — one entry per manual release, naming the image tags it published. Add the entry
+  with the changes it records. Automatic Debian releases record their digests on GitHub Releases.
 - `.gitattributes` — `* text=auto eol=lf`. Not cosmetic: with `core.autocrlf=true` a Windows clone
   checks the scripts out as CRLF, `docker build` bakes `#!/bin/sh\r` into the image, and the
   container dies with `exec /entrypoint.sh: no such file or directory`. Do not remove it.
@@ -119,14 +119,21 @@ Three things about the Dockerfile that look like oversights but are not:
 
 ## Publishing
 
-The workflow has three jobs, and only the last one can write to the registry:
+The build and publishing workflow has these jobs:
 
 - `plan` (read-only) lints the scripts and decides the **channel** and the tag names, once for both
   targets.
 - `build` (read-only, matrix) builds each target with `load: true`, runs `tools-smoke.sh` in the
   probe, and fills the GHA cache.
 - `publish` (`packages: write`, matrix) runs only when the channel is not `none`, in the GitHub
-  environment of the same name, and pushes as a cache hit on `build`.
+  environment of the same name, and pushes as a cache hit on `build`. Each target reports the digest
+  it actually pushed.
+- `compare-stable` compares the installed Debian package names and versions of those exact images
+  with the corresponding Stable images. It also reruns the tools smoke test against the published
+  digest. The weekly run performs this comparison. Manual dispatch on `main` can enable it with
+  `check_stable`.
+- `release-stable` runs after a successful weekly comparison with package changes. It tags the tested
+  digests with the run's UTC date and ID, creates the GitHub release, then moves both Stable tags.
 
 Pull requests therefore never get a token that can write packages. `build` and `publish` run once per
 matrix target, and the matrix `suffix` is appended to each tag: `''` for `tools`, `-slim` for
@@ -147,9 +154,9 @@ with an `::error::` rather than publishing. No semantic versions: nothing here h
 
 `plan` depends on `fetch-depth: 0` on its checkout (the ancestry test needs real history). Tag names
 travel to `publish` as a space-separated output and are expanded there with the suffix, which
-reaches the script through `env:` rather than being interpolated mid-script. `:stable` must stay
-reachable only from the `release` channel and `:latest` only from `latest` — an unmerged branch
-moving `:latest` is exactly what the `preview` channel exists to prevent.
+reaches the script through `env:` rather than being interpolated mid-script. The `release`
+environment covers Stable publishing from manual tags and the weekly package update. Only `main`
+publishes `:latest`. Main and tag runs share a queue to serialize both publishers.
 
 `publish` rebuilds with the same inputs and only `cache-from`, so it is a cache hit on what `build`
 tested. If the cache was evicted in between it rebuilds from scratch within the same ISO week, so
@@ -157,8 +164,8 @@ the result can differ only by a same-week Debian update. The two targets use sep
 they do not evict each other.
 
 The environments are where enforcement lives, and they are repository settings, not code:
-`release` should allow only tags matching the date pattern (and may require a reviewer), `latest`
-only `main`. GitHub creates a missing environment unprotected on first use. Note the limit: anyone
+`release` can allow date tags and `main`, and may require a reviewer. The `latest` environment can
+allow only `main`. GitHub creates a missing environment unprotected on first use. Note the limit: anyone
 who can push a branch can edit the workflow on it and drop the environment, so the environments
 gate the honest path; only a registry credential that the `GITHUB_TOKEN` does not hold would close
 that.
@@ -210,8 +217,8 @@ sends people to delete volumes that are fine:
 table in agreement with it. Adding a package means touching the Dockerfile, `tools-smoke.sh` and
 that table together.
 
-`CHANGELOG.md` is the source of truth for releases — keep the README's Releases table pointing at
-it rather than restating it.
+`CHANGELOG.md` records manual releases. Automatic Debian releases have their own GitHub release
+notes. The README links to both.
 
 ## Operational note
 

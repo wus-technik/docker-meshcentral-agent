@@ -40,7 +40,7 @@ comes straight back up on every restart.
 | 🐧 **Small when you want it** | The `-slim` variant is `debian:trixie-slim` (Debian 13) plus `wget`, `curl` and `ca-certificates` — nothing else |
 | 🔁 **Clean signals** | The agent is `exec`'d as PID 1, so `docker stop` reaches it directly |
 | 🩹 **Fails loudly** | A bad URL, a bad group ID or an installer that produces no binary each stop the container with a message naming the cause |
-| 🏷️ **Two tracks** | `:stable` is cut from a git tag on `main`; `:latest` follows `main`, rebuilt weekly. Both leave a dated or `sha-` tag behind; pin by digest for a build that can never change |
+| 🏷️ **Two tracks** | `:stable` follows dated releases. `:latest` follows `main` and is rebuilt weekly. Pin by digest for a build that can never change. |
 | 🔍 **Tools that are proven** | CI runs every tool in the image and fails the build if one is missing or cannot start — Debian renames packages, and a transitional package installs silently |
 
 ## Install
@@ -81,8 +81,8 @@ For the agent without the toolbox, copy
 > volume does *not* prevent this. See [Persistence](#persistence).
 
 > [!TIP]
-> `:latest` follows `main`. For a deployment you want `:stable`, which only moves when
-> a release is tagged on `main` — or a `:YYYYMMDD` tag to pin one exact image.
+> `:latest` follows `main`. For deployments, `:stable` follows dated releases, including automatic
+> Debian package updates. A dated tag lets you select a specific release.
 
 > [!IMPORTANT]
 > Group IDs contain `$` characters. Compose reads a single `$` as variable interpolation, so
@@ -308,12 +308,13 @@ Publishing has two tracks, each in both flavours:
 |---|---|---|
 | Git tag on `main` | `:<tag>`, `:stable` | `:<tag>-slim`, `:stable-slim` |
 | Push to `main`, and its weekly rebuild (Mondays) | `:sha-<commit>`, `:latest` | `:sha-<commit>-slim`, `:latest-slim` |
+| Successful weekly rebuild with changed Debian packages | `:<date>.<run-id>`, `:stable` | `:<date>.<run-id>-slim`, `:stable-slim` |
 | Push to any other branch | `:sha-<commit>` | `:sha-<commit>-slim` |
 | Pull request, or a tag not on `main` | *(none — build only)* | *(none — build only)* |
 
-Release tags are **dates**, not versions: `20260827`, or `20260827.1` for a second release the same
-day. The image tag is the git tag, taken verbatim — a tag on `main` in any other shape fails the
-build rather than publishing under a name nobody expects.
+Release tags use `YYYYMMDD` or `YYYYMMDD.N`. Manual releases can use the suffix for additional
+releases on the same day. Automatic releases use the GitHub Actions run ID as the suffix.
+The image tag matches the Git tag.
 
 `:stable` is what deployments should follow; `:latest` is the newest build of `main`. Each track
 leaves a specific tag behind (the dated tag, `:sha-…`), so pinning and rolling back do not depend on
@@ -321,8 +322,11 @@ a moving tag. Those tags are not frozen, though: the weekly rebuild refreshes `:
 `main` with Debian's security fixes, and re-running a release's workflow rebuilds its dated tag. Pin
 by digest (`@sha256:…`) when you need a build that can never change.
 
-Debian's security fixes only reach the image through a rebuild. `:latest` gets one every week;
-`:stable` moves only when a release is cut, so cut one when the base needs it:
+The weekly build compares the installed Debian package names and versions in both images with
+their Stable counterparts. If the builds and smoke test pass and either package inventory changes,
+CI publishes a dated GitHub release and updates both Stable tags. Manual releases are also supported.
+
+Pull the release you want to deploy.
 
 ```sh
 docker pull ghcr.io/wus-technik/docker-meshcentral-agent:stable         # follow releases
@@ -334,7 +338,8 @@ docker pull ghcr.io/wus-technik/docker-meshcentral-agent:20260827.1     # pin to
 
 ## Releases
 
-Dated, not numbered — see [CHANGELOG.md](CHANGELOG.md) for what each one moved.
+See [CHANGELOG.md](CHANGELOG.md) for manual releases and [GitHub Releases](https://github.com/wus-technik/docker-meshcentral-agent/releases)
+for automated Debian package updates.
 
 | Release | What changed |
 |---|---|
